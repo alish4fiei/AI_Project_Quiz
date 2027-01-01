@@ -67,10 +67,30 @@ def pair_conflicts(instance, a, va, b, vb):
     return violations
 
 
+def _is_valid_value(value, domain):
+    """True if value is [int, str] and belongs to the domain (1.0 and True are rejected)."""
+    return (isinstance(value, list) and len(value) == 2
+            and type(value[0]) is int and isinstance(value[1], str)
+            and value in domain)
+
 def evaluate(instance, assignment):
     """Return hard_violations, changed_exams, and cost for a complete assignment."""
-    # TODO: Implement this function.
-    raise NotImplementedError('تابع evaluate را در submission.py تکمیل کنید.')
+    domains = build_domains(instance)
+    ids = [exam['id'] for exam in instance['exams']]
+    if not isinstance(assignment, dict) or set(assignment) != set(ids):
+        raise ValueError('assignment must contain every exam exactly once')
+    for exam in ids:
+        if not _is_valid_value(assignment[exam], domains[exam]):
+            raise ValueError(f'invalid value for exam {exam}: {assignment[exam]!r}')
+
+    hard = 0
+    for i, a in enumerate(ids):
+        for b in ids[i + 1:]:  # each unordered pair once
+            hard += len(pair_conflicts(instance, a, assignment[a], b, assignment[b]))
+    original = instance['original_schedule']
+    changed = sum(assignment[exam] != list(original[exam]) for exam in ids)
+    return {'hard_violations': hard, 'changed_exams': changed,
+            'cost': (len(ids) + 1) * hard + changed}
 
 
 def evaluate_move(instance, state, exam, new_value, current_metrics):
