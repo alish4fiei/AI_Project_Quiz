@@ -5,6 +5,15 @@ complete contract. Leave the instance and other input data unchanged.
 """
 from __future__ import annotations
 
+import copy
+
+_CSP_METHODS = {
+    'bt': (False, False),
+    'bt_mrv': (True, False),
+    'bt_fc': (False, True),
+    'bt_mrv_fc': (True, True),
+    'bt_mrv_fc_ac3': (True, True),
+}
 
 def build_domains(instance):
     """Return each exam's domain in the required format and order."""
@@ -101,18 +110,59 @@ def evaluate_move(instance, state, exam, new_value, current_metrics):
     # TODO: Implement this function.
     raise NotImplementedError('تابع evaluate_move را در submission.py تکمیل کنید.')
 
+def _is_consistent(instance, assignment, exam, value, stats=None):
+    """True if exam=value breaks no rule with any other assigned exam."""
+    for other, other_value in assignment.items():
+        if other == exam:
+            continue
+        if stats is not None:
+            stats['constraint_checks'] += 1
+        if pair_conflicts(instance, exam, value, other, other_value):
+            return False
+    return True
+
+def _select_mrv(instance, assignment, domains, stats=None):
+    best_exam, best_count = None, None
+    for item in instance['exams']:
+        exam = item['id']
+        if exam in assignment:
+            continue
+        count = sum(_is_consistent(instance, assignment, exam, value, stats)
+                    for value in domains[exam])
+        if best_count is None or count < best_count:  # ties keep input order
+            best_exam, best_count = exam, count
+    return best_exam
+
 
 def select_mrv(instance, assignment, domains):
     """Return the next exam ID, or None when all exams are assigned."""
-    # TODO: Implement this function.
-    raise NotImplementedError('تابع select_mrv را در submission.py تکمیل کنید.')
+    return _select_mrv(instance, assignment, domains)
 
+
+def _forward_check(instance, assignment, domains, assigned_exam, stats=None):
+    chosen = assignment[assigned_exam]
+    pruned = copy.deepcopy(domains)
+    pruned[assigned_exam] = [list(chosen)]
+    for item in instance['exams']:
+        exam = item['id']
+        if exam in assignment:
+            continue
+        kept = []
+        for value in pruned[exam]:
+            if stats is not None:
+                stats['constraint_checks'] += 1
+            if not pair_conflicts(instance, exam, value, assigned_exam, chosen):
+                kept.append(value)
+        if stats is not None:
+            stats['pruned_values'] += len(pruned[exam]) - len(kept)
+        pruned[exam] = kept
+        if not kept:
+            return None
+    return pruned
 
 def forward_check(instance, assignment, domains, assigned_exam):
     """Return pruned domains, or None if a domain is empty."""
-    # TODO: Implement this function.
-    raise NotImplementedError('تابع forward_check را در submission.py تکمیل کنید.')
-
+    return _forward_check(instance, assignment, domains, assigned_exam)
 
 def hill_step(instance, state):
     """Return the best strictly improving neighbor, or None if there is none."""
@@ -132,15 +182,110 @@ def accept_move(delta, temperature, u):
     raise NotImplementedError('تابع accept_move را در submission.py تکمیل کنید.')
 
 
+def _new_stats():
+    return dict.fromkeys(
+        ['nodes', 'backtracks', 'constraint_checks', 'pruned_values',
+         'objective_evaluations', 'accepted_moves', 'accepted_worse',
+         'iterations', 'ac3_pruned_values'], 0)
+
+
+def _result(status, reason, stats, trace, assignment=None, metrics=None):
+    return {'status': status, 'assignment': assignment, 'reason': reason,
+            'metrics': metrics, 'stats': stats, 'trace': trace}
+def _solve_csp(instance, method, config):
+    use_mrv, use_fc = _CSP_METHODS[method]
+    max_nodes = config.get('max_nodes', 100000)
+    if type(max_nodes) is not int or max_nodes <= 0:
+        raise ValueError('max_nodes must be a positive integer')
+    tracing = bool(config.get('trace', False))
+
+    stats = _new_stats()
+    trace = []
+
+    def record(event, **data):
+        if tracing:
+            trace.append({'event': event, **copy.deepcopy(data)})
+
+    ids = [exam['id'] for exam in instance['exams']]
+    domains = build_domains(instance)
+    if any(not domains[exam] for exam in ids):
+        return _result('UNSAT', 'empty_domain', stats, trace)
+
+    if method == 'bt_mrv_fc_ac3':  # bonus: works once ac3() is implemented
+        reduced = ac3(instance, domains)
+        record('ac3', before=domains, after=reduced)
+        if reduced is None:
+            return _result('UNSAT', 'ac3_inconsistent', stats, trace)
+        stats['ac3_pruned_values'] = sum(len(domains[x]) - len(reduced[x]) for x in ids)
+        domains = reduced
+
+    assignment = {}
+
+    def search(domains):
+        if stats['nodes'] >= max_nodes:
+            raise _NodeBudgetReached
+        stats['nodes'] += 1
+        if len(assignment) == len(ids):
+            return True
+
+        if use_mrv:
+            exam = _select_mrv(instance, assignment, domains, stats)
+        else:
+            exam = next(x for x in ids if x not in assignment)
+        record('select', assignment=assignment, domains=domains, exam=exam)
+
+        for value in domains[exam]:
+            if not _is_consistent(instance, assignment, exam, value, stats):
+                continue
+            assignment[exam] = list(value)
+            record('assign', exam=exam, value=value)
+
+            if use_fc:
+                child = _forward_check(instance, assignment, domains, exam, stats)
+                record('forward_check', exam=exam, assignment=assignment,
+                       before=domains, after=child)
+            else:
+                child = domains
+
+            if child is not None and search(child):
+                return True
+            del assignment[exam]
+            record('undo', exam=exam)
+
+        stats['backtracks'] += 1
+        return False
+
+    try:
+        found = search(domains)
+    except _NodeBudgetReached:
+        return _result('STOPPED', 'node_budget', stats, trace)
+    if not found:
+        return _result('UNSAT', 'exhausted', stats, trace)
+    solution = {exam: list(assignment[exam]) for exam in ids}
+    return _result('SOLVED', 'feasible', stats, trace, solution, evaluate(instance, solution))
+
+
+def _solve_local(instance, method, config):
+    """hill_climbing and simulated_annealing (second member's part)."""
+    # TODO: Implement this function.
+    raise NotImplementedError('تابع _solve_local را در submission.py تکمیل کنید.')
+
+
 def solve(instance, method, config=None):
     """Run one of the methods defined in support/API.md.
 
     Required: bt, bt_mrv, bt_fc, bt_mrv_fc, hill_climbing, simulated_annealing.
     Bonus: bt_mrv_fc_ac3. See the API for budgets, result fields, and trace events.
     """
-    # TODO: Implement this function.
-    raise NotImplementedError('تابع solve را در submission.py تکمیل کنید.')
+    config = dict(config or {})
+    if method in _CSP_METHODS:
+        return _solve_csp(instance, method, config)
+    if method in ('hill_climbing', 'simulated_annealing'):
+        return _solve_local(instance, method, config)
+    raise ValueError(f'unknown method: {method}')
 
+class _NodeBudgetReached(Exception):
+    """Raised to leave the recursive search when max_nodes is used up."""
 
 def ac3(instance, domains):
     """Bonus: Return arc-consistent domains or None if a domain becomes empty."""
