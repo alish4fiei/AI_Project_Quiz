@@ -8,14 +8,63 @@ from __future__ import annotations
 
 def build_domains(instance):
     """Return each exam's domain in the required format and order."""
-    # TODO: Implement this function.
-    raise NotImplementedError('تابع build_domains را در submission.py تکمیل کنید.')
+    closed = {}
+    for closure in instance['closures']:
+        closed.setdefault(closure['room_id'], set()).update(closure['slots'])
+    instructor_slots = {p['id']: set(p['available_slots']) for p in instance['instructors']}
+
+    domains = {}
+    for exam in instance['exams']:
+        exam_slots = set(exam['allowed_slots']) & instructor_slots[exam['instructor']]
+        rooms = [
+            room for room in instance['rooms']
+            if room['capacity'] >= exam['students']
+               and set(exam['required_features']) <= set(room['features'])
+        ]
+        values = []
+        for start in range(1, instance['num_slots'] - exam['duration'] + 2):
+            needed = set(range(start, start + exam['duration']))
+            if not needed <= exam_slots:
+                continue
+            for room in rooms:
+                free = set(room['available_slots']) - closed.get(room['id'], set())
+                if needed <= free:
+                    values.append([start, room['id']])
+        domains[exam['id']] = values
+    return domains
 
 
 def pair_conflicts(instance, a, va, b, vb):
     """Return every violated pair rule in the order defined by the contract."""
-    # TODO: Implement this function.
-    raise NotImplementedError('تابع pair_conflicts را در submission.py تکمیل کنید.')
+    """Return every violated pair rule in the order defined by the contract."""
+    exams = {exam['id']: exam for exam in instance['exams']}
+    start_a, room_a = va
+    start_b, room_b = vb
+    end_a = start_a + exams[a]['duration']  # half-open interval [start, end)
+    end_b = start_b + exams[b]['duration']
+
+    violations = []
+    if max(start_a, start_b) < min(end_a, end_b):
+        if room_a == room_b:
+            violations.append('room')
+        if exams[a]['instructor'] == exams[b]['instructor']:
+            violations.append('instructor')
+        if set(exams[a]['groups']) & set(exams[b]['groups']):
+            violations.append('students')
+
+    for rule in instance['min_gaps']:
+        if {rule['a'], rule['b']} == {a, b}:
+            free = rule['free_slots']
+            if not (end_a + free <= start_b or end_b + free <= start_a):
+                violations.append('gap')
+
+    starts = {a: start_a, b: start_b}
+    ends = {a: end_a, b: end_b}
+    for rule in instance['precedence']:
+        before, after = rule['before'], rule['after']
+        if {before, after} == {a, b} and ends[before] + rule['free_slots'] > starts[after]:
+            violations.append(f'precedence:{before}>{after}')
+    return violations
 
 
 def evaluate(instance, assignment):
